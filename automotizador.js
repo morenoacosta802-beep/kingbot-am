@@ -101,7 +101,7 @@ async function prepararSesion(dominioPorDefecto) {
     return null;
   }
   const navegador = await puppeteer.launch({
-    executablePath: "/data/data/com.termux/files/usr/bin/chromium-browser",
+    executablePath: (process.env.PUPPETEER_EXECUTABLE_PATH || (require("fs").existsSync("/usr/bin/chromium") ? "/usr/bin/chromium" : "/data/data/com.termux/files/usr/bin/chromium-browser")),
     args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled", "--window-size=1280,800"],
     defaultViewport: { width: 1280, height: 800 },
     headless: true

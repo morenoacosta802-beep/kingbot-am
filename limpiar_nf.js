@@ -7,7 +7,7 @@ const bloques = raw.split(/^===$/m).map(x => x.trim()).filter(Boolean);
 
 (async () => {
   const br = await p.launch({
-    executablePath: "/data/data/com.termux/files/usr/bin/chromium-browser",
+    executablePath: (process.env.PUPPETEER_EXECUTABLE_PATH || (require("fs").existsSync("/usr/bin/chromium") ? "/usr/bin/chromium" : "/data/data/com.termux/files/usr/bin/chromium-browser")),
     args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
     headless: true
   });

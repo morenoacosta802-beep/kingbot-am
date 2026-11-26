@@ -1250,6 +1250,20 @@ def main():
         print(f"[!] Error: {context.error}")
 
     app.add_error_handler(_ignorar_red)
+    import os, threading
+    from http.server import HTTPServer, BaseHTTPRequestHandler
+    def _render_web():
+        port = int(os.environ.get("PORT", 10000))
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"KingBot Activo")
+            def log_message(self, *a): pass
+        HTTPServer(("0.0.0.0", port), H).serve_forever()
+    if os.environ.get("PORT"):
+        threading.Thread(target=_render_web, daemon=True).start()
+
     app.run_polling(bootstrap_retries=-1, drop_pending_updates=True)
 
 if __name__ == "__main__": main()

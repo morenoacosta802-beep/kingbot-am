@@ -33,7 +33,7 @@ if (!archivo) {
   console.log("COOKIES_LEIDAS:", cookies.map(c => c.name));
 
   const browser = await puppeteer.launch({
-    executablePath: "/data/data/com.termux/files/usr/bin/chromium-browser",
+    executablePath: (process.env.PUPPETEER_EXECUTABLE_PATH || (require("fs").existsSync("/usr/bin/chromium") ? "/usr/bin/chromium" : "/data/data/com.termux/files/usr/bin/chromium-browser")),
     args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
     headless: true
   });

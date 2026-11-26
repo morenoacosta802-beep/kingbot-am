@@ -1,0 +1,86 @@
+const puppeteer = require('puppeteer');
+const fs = require('fs');
+
+const plataforma = process.argv[2];
+const codigo = process.argv[3];
+
+if (!plataforma || !codigo) {
+    console.log("ERROR_ARGUMENTOS");
+    process.exit(1);
+}
+
+async function activarNetflix(codigoTv) {
+    // 1. Leer la cookie que Python acaba de guardar temporalmente
+    if (!fs.existsSync('cookie_temp.txt')) {
+        console.log("ERROR_NO_HAY_COOKIE_TEMPORAL");
+        return;
+    }
+    const cookieTexto = fs.readFileSync('cookie_temp.txt', 'utf8');
+
+    // Iniciamos el navegador invisible
+    const navegador = await puppeteer.launch({ executablePath: "/data/data/com.termux/files/usr/bin/chromium-browser", args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"], headless: true });
+    
+    try {
+        const pagina = await navegador.newPage();
+        
+        // 2. Inyectamos tus cookies en el navegador detectando el formato
+        try {
+            if (cookieTexto.trim().startsWith('[')) {
+                // Si es formato JSON puro
+                const cookiesJson = JSON.parse(cookieTexto);
+                await pagina.setCookie(...cookiesJson);
+            } else {
+                // Si es tu formato de texto con NetflixId
+                const matchId = cookieTexto.match(/NetflixId=([^\s&]+)/i);
+                const matchSecure = cookieTexto.match(/SecureNetflixId=([^\s&]+)/i);
+                
+                if (matchId) {
+                    await pagina.setCookie({ name: 'NetflixId', value: matchId[1], domain: '.netflix.com', path: '/' });
+                }
+                if (matchSecure) {
+                    await pagina.setCookie({ name: 'SecureNetflixId', value: matchSecure[1], domain: '.netflix.com', path: '/', secure: true });
+                }
+                
+                if (!matchId && !matchSecure) {
+                    console.log("ERROR_FORMATO_COOKIE_NO_RECONOCIDO");
+                    return;
+                }
+            }
+        } catch (e) {
+            console.log("ERROR_AL_INYECTAR_COOKIE");
+            return;
+        }
+
+        // 3. Entramos a la página de activación de TV
+        await pagina.goto('https://www.netflix.com/tv8', { waitUntil: 'networkidle2' });
+
+        // 4. Ingresamos el código de 8 dígitos
+        await pagina.type('input[name="tvCode"]', codigoTv);
+        await pagina.click('button[data-uia="tv8-continue-button"]');
+
+        // 5. Esperamos 3 segundos a que Netflix procese el código
+        await pagina.waitForTimeout(3000); 
+        const textoPagina = await pagina.evaluate(() => document.body.innerText);
+
+        // 6. VALIDACIÓN FINAL: Detectar si el código es real o inventado
+        if (textoPagina.includes("Código inválido") || textoPagina.includes("erro") || textoPagina.includes("não encontrado")) {
+            console.log("ERROR_CODIGO_FALSO");
+        } else if (textoPagina.includes("pronta para assistir") || textoPagina.includes("Sucesso") || textoPagina.includes("Success")) {
+            console.log("SUCCESS");
+        } else {
+            console.log("ERROR_DESCONOCIDO");
+        }
+
+    } catch (error) {
+        console.log("ERROR_CRITICO_NAVEGADOR");
+    } finally {
+        await navegador.close();
+    }
+}
+
+if (plataforma.toLowerCase() === 'netflix') {
+    activarNetflix(codigo);
+} else {
+    console.log("PLATAFORMA_NO_SOPORTADA");
+}
+

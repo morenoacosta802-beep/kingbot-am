@@ -1,0 +1,228 @@
+const puppeteer = require('puppeteer');
+const fs = require('fs');
+
+const plataforma = process.argv[2];
+const codigo = process.argv[3];
+
+if (!plataforma || !codigo) {
+  console.log("ERROR_ARGUMENTOS");
+  process.exit(1);
+}
+
+function parsearCookies(cookieTexto, dominioPorDefecto) {
+  const cookiesAInyectar = [];
+  const trimCook = cookieTexto.trim();
+  if (trimCook.startsWith("[")) {
+    const cookiesJson = JSON.parse(trimCook);
+    if (Array.isArray(cookiesJson)) {
+      for (const c of cookiesJson) {
+        if (c && c.name && c.value) {
+          cookiesAInyectar.push({
+            name: c.name,
+            value: c.value,
+            domain: c.domain || dominioPorDefecto,
+            path: c.path || "/",
+            secure: Boolean(c.secure),
+            httpOnly: Boolean(c.httpOnly)
+          });
+        }
+      }
+    }
+  } else {
+    for (const rawLine of trimCook.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("#")) continue;
+      const parts = line.split(/\t+/).map(p => p.trim()).filter(Boolean);
+      if (parts.length >= 7) {
+        const [domain, , path, secureStr, , name, ...restVal] = parts;
+        const value = restVal.join("\t");
+        if (name && value) {
+          cookiesAInyectar.push({
+            name,
+            value,
+            domain: domain.startsWith(".") ? domain : "." + domain.replace(/^https?:\/\//, "").split("/")[0],
+            path: path || "/",
+            secure: secureStr.toUpperCase() === "TRUE"
+          });
+        }
+        continue;
+      }
+      const kvMatches = [...line.matchAll(/([A-Za-z0-9_\-]+)\s*=\s*([^\s;]+)/g)];
+      if (kvMatches.length > 0) {
+        for (const m of kvMatches) {
+          cookiesAInyectar.push({
+            name: m[1],
+            value: m[2],
+            domain: dominioPorDefecto,
+            path: "/",
+            secure: m[1].toLowerCase().includes("secure")
+          });
+        }
+        continue;
+      }
+      const spParts = line.split(/\s+/).filter(Boolean);
+      if (spParts.length >= 2) {
+        const lastTok = spParts[spParts.length - 1];
+        const prevTok = spParts[spParts.length - 2];
+        if (/^[A-Za-z0-9_\-]{2,40}$/.test(prevTok) && lastTok.length >= 6) {
+          cookiesAInyectar.push({
+            name: prevTok,
+            value: lastTok,
+            domain: dominioPorDefecto,
+            path: "/",
+            secure: prevTok.toLowerCase().includes("secure")
+          });
+        }
+      }
+    }
+  }
+  return cookiesAInyectar;
+}
+
+async function prepararSesion(dominioPorDefecto) {
+  if (!fs.existsSync('cookie_temp.txt')) {
+    console.log("ERROR_NO_HAY_COOKIE_TEMPORAL");
+    return null;
+  }
+  const cookieTexto = fs.readFileSync('cookie_temp.txt', 'utf8');
+  let cookiesAInyectar;
+  try {
+    cookiesAInyectar = parsearCookies(cookieTexto, dominioPorDefecto);
+    if (cookiesAInyectar.length === 0) {
+      console.log("ERROR_FORMATO_COOKIE_NO_RECONOCIDO");
+      return null;
+    }
+  } catch (e) {
+    console.log("ERROR_AL_INYECTAR_COOKIE");
+    return null;
+  }
+  const navegador = await puppeteer.launch({
+    executablePath: "/data/data/com.termux/files/usr/bin/chromium-browser",
+    args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
+    headless: true
+  });
+  try {
+    const pagina = await navegador.newPage();
+    await pagina.setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+    await pagina.setCookie(...cookiesAInyectar);
+    return { navegador, pagina, cookiesAInyectar };
+  } catch (e) {
+    await navegador.close();
+    console.log("ERROR_AL_INYECTAR_COOKIE");
+    return null;
+  }
+}
+
+async function ingresarCodigoYEnviar(pagina, selectoresInput, selectoresBoton, codigoTv) {
+  let inputEncontrado = null;
+  for (const sel of selectoresInput) {
+    try {
+      await pagina.waitForSelector(sel, { timeout: 5000 });
+      inputEncontrado = sel;
+      break;
+    } catch (_) {}
+  }
+  if (!inputEncontrado) return false;
+  await pagina.click(inputEncontrado, { clickCount: 3 });
+  await pagina.type(inputEncontrado, codigoTv, { delay: 50 });
+  let botonClicado = false;
+  for (const btn of selectoresBoton) {
+    try {
+      const el = await pagina.$(btn);
+      if (el) {
+        await el.click();
+        botonClicado = true;
+        break;
+      }
+    } catch (_) {}
+  }
+  if (!botonClicado) await pagina.keyboard.press('Enter');
+  return true;
+}
+
+function evaluarResultadoGenerico(textoPagina) {
+  const t = (textoPagina || "").toLowerCase();
+  const errores = ["código inválido", "codigo invalido", "código no válido", "codigo no valido", "invalid code", "incorrect", "incorrecto", "expired", "expirado", "no encontrado", "not found", "não encontrado", "erro", "try again", "inténtalo de nuevo"];
+  const exitos = ["pronta para assistir", "sucesso", "success", "éxito", "exito", "registrado", "registered", "activado", "activated", "conectado", "connected", "vinculado", "listo", "all set", "ready"];
+  if (errores.some(msg => t.includes(msg))) {
+    console.log("ERROR_CODIGO_FALSO");
+  } else if (exitos.some(msg => t.includes(msg))) {
+    console.log("SUCCESS");
+  } else {
+    console.log("ERROR_DESCONOCIDO | TEXTO:", JSON.stringify((textoPagina || "").slice(0, 300)));
+  }
+}
+
+async function activarNetflix(codigoTv) {
+  const sesion = await prepararSesion(".netflix.com");
+  if (!sesion) return;
+  const { navegador, pagina } = sesion;
+  try {
+    await pagina.goto('https://www.netflix.com/tv8', { waitUntil: 'networkidle2' });
+    await pagina.type('input[name="rendezvousCode"]', codigoTv);
+    await pagina.click('button[data-uia="continue-button"]');
+    await new Promise(r => setTimeout(r, 3000));
+    const textoPagina = await pagina.evaluate(() => document.body.innerText);
+    if (textoPagina.includes("Código inválido") || textoPagina.includes("erro") || textoPagina.includes("não encontrado")) {
+      console.log("ERROR_CODIGO_FALSO");
+    } else if (textoPagina.includes("pronta para assistir") || textoPagina.includes("Sucesso") || textoPagina.includes("Success")) {
+      console.log("SUCCESS");
+    } else {
+      console.log("ERROR_DESCONOCIDO | TEXTO:", JSON.stringify((textoPagina || "").slice(0, 300)));
+    }
+  } catch (error) {
+    console.log("ERROR_CRITICO_NAVEGADOR: " + (error && error.message ? error.message : error));
+  } finally {
+    await navegador.close();
+  }
+}
+
+async function activarGenerico(dominio, url, selectoresInput, selectoresBoton, codigoTv) {
+  const sesion = await prepararSesion(dominio);
+  if (!sesion) return;
+  const { navegador, pagina, cookiesAInyectar } = sesion;
+  try {
+    const urlFinal = (dominio === ".amazon.com" && cookiesAInyectar.some(c => (c.domain || "").includes("primevideo.com")))
+      ? 'https://www.primevideo.com/mytv'
+      : url;
+    await pagina.goto(urlFinal, { waitUntil: 'networkidle2', timeout: 30000 });
+    const enviado = await ingresarCodigoYEnviar(pagina, selectoresInput, selectoresBoton, codigoTv);
+    await new Promise(r => setTimeout(r, 3500));
+    const textoPagina = await pagina.evaluate(() => document.body.innerText);
+    if (!enviado) {
+      console.log("ERROR_SESION_O_SELECTOR | TEXTO:", JSON.stringify((textoPagina || "").slice(0, 300)));
+      return;
+    }
+    evaluarResultadoGenerico(textoPagina);
+  } catch (error) {
+    console.log("ERROR_CRITICO_NAVEGADOR: " + (error && error.message ? error.message : error));
+  } finally {
+    await navegador.close();
+  }
+}
+
+switch (plataforma.toLowerCase()) {
+  case 'netflix':
+    activarNetflix(codigo);
+    break;
+  case 'prime':
+  case 'primevideo':
+  case 'amazon':
+    activarGenerico(".amazon.com", "https://www.amazon.com/mytv", ['input[name="code"]', 'input#code', 'input[type="text"]'], ['input[type="submit"]', 'button[type="submit"]', '#a-autoid-0-announce'], codigo);
+    break;
+  case 'hbo':
+  case 'hbomax':
+  case 'max':
+    activarGenerico(".max.com", "https://www.max.com/tv", ['input[name="code"]', 'input[data-testid*="code"]', 'input[type="text"]'], ['button[type="submit"]', 'button[data-testid*="submit"]'], codigo);
+    break;
+  case 'crunchy':
+  case 'crunchyroll':
+    activarGenerico(".crunchyroll.com", "https://www.crunchyroll.com/activate", ['input[name="code"]', 'input[id*="code"]', 'input[type="text"]'], ['button[type="submit"]'], codigo);
+    break;
+  case 'paramount':
+  case 'paramountplus':
+    activarGenerico(".paramountplus.com", "https://www.paramountplus.com/tv", ['input[name="code"]', 'input[id*="code"]', 'input[type="text"]'], ['button[type="submit"]'], codigo);
+    break;
+  default:
+    console.log("PLATAFORMA_NO_SOPORTADA");
+}
